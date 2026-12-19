@@ -1,0 +1,13 @@
+# Simulation & Build Artifacts
+*.vcd
+*.vvp
+*.log
+*.jou
+*.pb
+*.wdb
+*.str
+xsim.dir/
+.Xil/
+obj_dir/
+__pycache__/
+*.pyc
