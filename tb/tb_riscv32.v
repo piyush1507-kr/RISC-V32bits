@@ -1,6 +1,7 @@
 // ============================================================================
 // File: tb/tb_riscv32.v
-// Description: Self-Checking Testbench for 32-bit Pipelined RISC-V (RV32I) CPU
+// Description: Self-Checking SoC Testbench for 32-bit Pipelined RV32I+Zicsr CPU
+//              Runs programs/test_all.hex by default (or +HEX=<file>)
 // ============================================================================
 
 `timescale 1ns / 1ps
@@ -8,32 +9,29 @@
 module tb_riscv32;
     reg         clk;
     reg         rst_n;
-    wire [31:0] pc_out;
-    wire [31:0] inst_out;
-    wire [31:0] alu_result_out;
+    wire        uart_tx_valid;
+    wire [7:0]  uart_tx_byte;
+    wire [15:0] pc_low_out;
     wire        wb_we_out;
     wire [4:0]  wb_rd_out;
-    wire [31:0] wb_data_out;
+    wire [15:0] wb_data_low_out;
 
     integer errors;
     integer cycles;
 
     riscv32_top #(
-        .IMEM_DEPTH    (1024),
-        .DMEM_BYTES    (4096),
-        .IMEM_HEX_FILE ("programs/program.hex")
+        .HEX_FILE ("programs/test_all.hex")
     ) dut (
-        .clk            (clk),
-        .rst_n          (rst_n),
-        .pc_out         (pc_out),
-        .inst_out       (inst_out),
-        .alu_result_out (alu_result_out),
-        .wb_we_out      (wb_we_out),
-        .wb_rd_out      (wb_rd_out),
-        .wb_data_out    (wb_data_out)
+        .clk             (clk),
+        .rst_n           (rst_n),
+        .uart_tx_valid   (uart_tx_valid),
+        .uart_tx_byte    (uart_tx_byte),
+        .pc_low_out      (pc_low_out),
+        .wb_we_out       (wb_we_out),
+        .wb_rd_out       (wb_rd_out),
+        .wb_data_low_out (wb_data_low_out)
     );
 
-    // 100 MHz clock (10 ns period)
     initial clk = 1'b0;
     always #5 clk = ~clk;
 
@@ -59,57 +57,57 @@ module tb_riscv32;
         errors = 0;
         cycles = 0;
         rst_n  = 1'b0;
-
-        // Hold reset for 3 cycles
         repeat (3) @(posedge clk);
-        rst_n = 1'b1;
+        rst_n  = 1'b1;
 
-        // Run until PASS sentinel reaches x31 or timeout
-        while ((dut.u_regfile.regs[31] !== 32'hCAFEBABE) && (cycles < 300)) begin
+        while ((dut.u_regfile.regs[31] !== 32'hCAFEBABE) && (cycles < 400)) begin
             @(posedge clk);
             cycles = cycles + 1;
         end
-
-        // Allow pipeline to settle in halt loop
         repeat (5) @(posedge clk);
 
         $display("============================================================");
-        $display("  RISC-V RV32I 5-Stage Pipelined Processor Verification");
+        $display("  RISC-V32bits (RV32I + Zicsr SoC) End-to-End Verification");
         $display("  Completed in %0d cycles", cycles);
         $display("============================================================");
 
-        // Verify all architectural expectations
         check_reg(5'd0,  32'h00000000); // x0 hardwired 0
-        check_reg(5'd1,  32'd10);       // ADDI
+        check_reg(5'd1,  32'd10);
         check_reg(5'd2,  32'd30);       // EX->EX forward
         check_reg(5'd3,  32'd40);       // MEM->EX + EX->EX forward
-        check_reg(5'd4,  32'd20);       // SUB
-        check_reg(5'd5,  32'd10);       // AND
-        check_reg(5'd6,  32'd30);       // OR
-        check_reg(5'd7,  32'd20);       // XOR
-        check_reg(5'd8,  32'd40);       // SLLI
-        check_reg(5'd9,  32'd20);       // SRLI
-        check_reg(5'd10, 32'hFFFFFFF0); // -16
-        check_reg(5'd11, 32'hFFFFFFFC); // SRAI (-4)
-        check_reg(5'd12, 32'd1);        // SLT signed
-        check_reg(5'd13, 32'd0);        // SLTU unsigned
-        check_reg(5'd14, 32'h12345678); // LUI + ADDI
+        check_reg(5'd4,  32'd20);
+        check_reg(5'd5,  32'd10);
+        check_reg(5'd6,  32'd30);
+        check_reg(5'd7,  32'd20);
+        check_reg(5'd8,  32'd40);
+        check_reg(5'd9,  32'd20);
+        check_reg(5'd10, 32'hFFFFFFF0);
+        check_reg(5'd11, 32'hFFFFFFFC);
+        check_reg(5'd12, 32'd1);
+        check_reg(5'd13, 32'd0);
+        check_reg(5'd14, 32'h12345678);
         check_reg(5'd15, 32'd55);       // Fibonacci(10)
-        check_reg(5'd16, 32'h12345678); // LW
-        check_reg(5'd17, 32'h12345682); // Load-Use Stall + ADD
+        check_reg(5'd16, 32'h12345678); // LW from .data (0x2000)
+        check_reg(5'd17, 32'h12345682); // Load-use stall + ADD
         check_reg(5'd19, 32'hFFFFFF88); // LB sign-extended
         check_reg(5'd20, 32'h00000088); // LBU zero-extended
         check_reg(5'd22, 32'h00000FFE); // SH + LHU
-        check_reg(5'd23, 32'd1);        // Branch flush verification
+        check_reg(5'd23, 32'd2);        // Branch flush (1) + ECALL trap handler (+1)
         check_reg(5'd26, 32'd21);       // JAL/JALR triple_fn(7)
+        check_reg(5'd29, 32'h12345678); // Zicsr mscratch readback
         check_reg(5'd31, 32'hCAFEBABE); // Sentinel
 
-        $display("============================================================");
-        if (errors == 0) begin
-            $display("  ALL TESTS PASSED! (0 errors)");
+        // Verify .text[0] was NOT overwritten by illegal SW to 0x0000
+        if (dut.u_mem.ram[0] === 32'h12345678) begin
+            $display("[FAIL] .text write protection violated at ram[0]!");
+            errors = errors + 1;
         end else begin
-            $display("  TESTBENCH FAILED with %0d error(s)!", errors);
+            $display("[PASS] .text write protection intact (ram[0] = 0x%08x)", dut.u_mem.ram[0]);
         end
+
+        $display("============================================================");
+        if (errors == 0) $display("  ALL TESTS PASSED! (0 errors)");
+        else             $display("  TESTBENCH FAILED with %0d error(s)!", errors);
         $display("============================================================");
         $finish;
     end

@@ -1,6 +1,6 @@
 // ============================================================================
-// File: hazard_unit.v
-// Description: Data Forwarding Unit + Load-Use Stall & Control Flush Unit
+// File: rtl/core/hazard_unit.v
+// Description: Data Forwarding + Load-Use Stall + Branch/Trap Flush Controller
 // ============================================================================
 
 `include "rv32i_defs.vh"
@@ -22,8 +22,8 @@ module hazard_unit (
     input  wire [4:0] ex_rd,
     input  wire       ex_mem_read,
 
-    // Control hazard input
-    input  wire       ex_take_branch,
+    // Control transfer / trap redirect input (from EX stage)
+    input  wire       ex_redirect,
 
     // Outputs
     output reg  [1:0] forward_a,
@@ -33,7 +33,6 @@ module hazard_unit (
     output wire       flush_id,
     output wire       flush_ex
 );
-    // EX/MEM has higher priority than MEM/WB (more recent result)
     always @(*) begin
         if (mem_reg_write && (mem_rd != 5'd0) && (mem_rd == ex_rs1)) begin
             forward_a = `FWD_MEM;
@@ -52,15 +51,14 @@ module hazard_unit (
         end
     end
 
-    // Load-use hazard detection: 1-cycle stall when EX is a LOAD needed by ID
     wire load_use_hazard;
     assign load_use_hazard = ex_mem_read && (ex_rd != 5'd0) &&
                              ((id_uses_rs1 && (ex_rd == id_rs1)) ||
                               (id_uses_rs2 && (ex_rd == id_rs2)));
 
-    // Control transfer resolved in EX overrides stall and flushes IF/ID and ID/EX
-    assign stall_if = load_use_hazard && !ex_take_branch;
-    assign stall_id = load_use_hazard && !ex_take_branch;
-    assign flush_id = ex_take_branch;
-    assign flush_ex = load_use_hazard || ex_take_branch;
+    // Branch/Jump/Trap redirect in EX overrides load-use stall
+    assign stall_if = load_use_hazard && !ex_redirect;
+    assign stall_id = load_use_hazard && !ex_redirect;
+    assign flush_id = ex_redirect;
+    assign flush_ex = load_use_hazard || ex_redirect;
 endmodule

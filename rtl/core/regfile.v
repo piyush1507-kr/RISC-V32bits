@@ -1,5 +1,5 @@
 // ============================================================================
-// File: regfile.v
+// File: rtl/core/regfile.v
 // Description: 32 x 32-bit RV32I Register File with x0 hardwired to 0 and
 //              internal WB-to-ID write-first forwarding bypass.
 // ============================================================================
@@ -28,7 +28,6 @@ module regfile (
         end
     end
 
-    // Asynchronous read with same-cycle WB->ID bypass
     assign rs1_data = (rs1_addr == 5'd0) ? 32'd0 :
                       (we && (rd_addr == rs1_addr)) ? rd_data :
                       regs[rs1_addr];

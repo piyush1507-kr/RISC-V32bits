@@ -1,36 +1,39 @@
 // ============================================================================
-// File: riscv32_top.v
-// Description: 32-bit RISC-V (RV32I) 5-Stage Pipelined Processor Top Module
+// File: rtl/core/riscv32_top.v
+// Description: 32-Bit RISC-V (RV32I + Zicsr) 5-Stage Pipelined SoC Top Module
 // Stages: IF -> ID -> EX -> MEM -> WB
 // Features:
-//   - Full RV32I base integer ISA (37 instructions)
-//   - EX/MEM and MEM/WB data forwarding + WB->ID register file bypass
-//   - Load-use hazard detection with 1-cycle stall bubble
-//   - Branch & jump resolution in EX with automatic IF/ID and ID/EX flush
-//   - Byte-addressable data memory (LB/LH/LW/LBU/LHU/SB/SH/SW)
+//   - Full RV32I base integer ISA + Zicsr (CSRRW/S/C/I) + M-mode traps (ECALL/EBREAK/MRET)
+//   - EX/MEM & MEM/WB forwarding + WB->ID register bypass + 1-cycle load-use stall
+//   - Dedicated LSU (byte-lane alignment & 4-bit write strobes)
+//   - 16 KiB Unified Dual-Port RAM with hardware .text write protection (< 0x2000)
+//   - MMIO UART TX peripheral at 0x1000_0000
+//   - Narrowed debug I/O footprint (< 50 pins, Basys 3 xc7a35tcpg236-1 friendly)
 // ============================================================================
 
 `include "rv32i_defs.vh"
 
 module riscv32_top #(
-    parameter IMEM_DEPTH     = 1024,
-    parameter DMEM_BYTES     = 4096,
-    parameter IMEM_HEX_FILE  = "programs/program.hex"
+    parameter MEM_BYTES = `MEM_TOTAL_BYTES,
+    parameter TEXT_END  = `TEXT_END_ADDR,
+    parameter HEX_FILE  = "programs/test_all.hex"
 ) (
     input  wire        clk,
     input  wire        rst_n,
 
-    // Debug / verification observability ports
-    output wire [31:0] pc_out,
-    output wire [31:0] inst_out,
-    output wire [31:0] alu_result_out,
+    // MMIO UART TX observability
+    output wire        uart_tx_valid,
+    output wire [7:0]  uart_tx_byte,
+
+    // Basys-3 friendly narrowed debug outputs (total top I/O = 49 pins)
+    output wire [15:0] pc_low_out,
     output wire        wb_we_out,
     output wire [4:0]  wb_rd_out,
-    output wire [31:0] wb_data_out
+    output wire [15:0] wb_data_low_out
 );
 
     // ========================================================================
-    // Hazard & Forwarding Control Signals
+    // Hazard & Forwarding Wires
     // ========================================================================
     wire [1:0] forward_a;
     wire [1:0] forward_b;
@@ -42,50 +45,43 @@ module riscv32_top #(
     // ========================================================================
     // STAGE 1: INSTRUCTION FETCH (IF)
     // ========================================================================
-    reg  [31:0] pc_reg;
-    wire [31:0] if_pc_plus4 = pc_reg + 32'd4;
+    wire [31:0] if_pc;
+    wire [31:0] if_pc_plus4 = if_pc + 32'd4;
     wire [31:0] if_inst;
-    wire        ex_take_branch;
+    wire        ex_redirect;
     wire [31:0] ex_target_pc;
 
-    wire [31:0] pc_next = ex_take_branch ? ex_target_pc :
-                          stall_if       ? pc_reg       :
-                                           if_pc_plus4;
-
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            pc_reg <= 32'd0;
-        end else begin
-            pc_reg <= pc_next;
-        end
-    end
-
-    inst_mem #(
-        .DEPTH    (IMEM_DEPTH),
-        .HEX_FILE (IMEM_HEX_FILE)
-    ) u_imem (
-        .addr (pc_reg),
-        .inst (if_inst)
+    pc_reg u_pc (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .stall     (stall_if),
+        .redirect  (ex_redirect),
+        .target_pc (ex_target_pc),
+        .pc        (if_pc)
     );
 
     // ========================================================================
     // IF/ID Pipeline Register
     // ========================================================================
+    reg        id_valid;
     reg [31:0] id_pc;
     reg [31:0] id_pc_plus4;
     reg [31:0] id_inst;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            id_valid    <= 1'b0;
             id_pc       <= 32'd0;
             id_pc_plus4 <= 32'd0;
             id_inst     <= `INST_NOP;
         end else if (flush_id) begin
+            id_valid    <= 1'b0;
             id_pc       <= 32'd0;
             id_pc_plus4 <= 32'd0;
             id_inst     <= `INST_NOP;
         end else if (!stall_id) begin
-            id_pc       <= pc_reg;
+            id_valid    <= 1'b1;
+            id_pc       <= if_pc;
             id_pc_plus4 <= if_pc_plus4;
             id_inst     <= if_inst;
         end
@@ -94,12 +90,13 @@ module riscv32_top #(
     // ========================================================================
     // STAGE 2: INSTRUCTION DECODE (ID)
     // ========================================================================
-    wire [6:0] id_opcode = id_inst[6:0];
-    wire [4:0] id_rd     = id_inst[11:7];
-    wire [2:0] id_funct3 = id_inst[14:12];
-    wire [4:0] id_rs1    = id_inst[19:15];
-    wire [4:0] id_rs2    = id_inst[24:20];
-    wire [6:0] id_funct7 = id_inst[31:25];
+    wire [6:0]  id_opcode = id_inst[6:0];
+    wire [4:0]  id_rd     = id_inst[11:7];
+    wire [2:0]  id_funct3 = id_inst[14:12];
+    wire [4:0]  id_rs1    = id_inst[19:15];
+    wire [4:0]  id_rs2    = id_inst[24:20];
+    wire [6:0]  id_funct7 = id_inst[31:25];
+    wire [11:0] id_imm12  = id_inst[31:20];
 
     wire        id_reg_write;
     wire        id_mem_read;
@@ -111,6 +108,11 @@ module riscv32_top #(
     wire        id_branch;
     wire        id_jump;
     wire        id_jalr;
+    wire        id_csr_en;
+    wire        id_csr_imm;
+    wire        id_ecall;
+    wire        id_ebreak;
+    wire        id_mret;
     wire        id_uses_rs1;
     wire        id_uses_rs2;
 
@@ -118,6 +120,7 @@ module riscv32_top #(
         .opcode     (id_opcode),
         .funct3     (id_funct3),
         .funct7     (id_funct7),
+        .imm12      (id_imm12),
         .reg_write  (id_reg_write),
         .mem_read   (id_mem_read),
         .mem_write  (id_mem_write),
@@ -128,6 +131,11 @@ module riscv32_top #(
         .branch     (id_branch),
         .jump       (id_jump),
         .jalr       (id_jalr),
+        .csr_en     (id_csr_en),
+        .csr_imm    (id_csr_imm),
+        .ecall      (id_ecall),
+        .ebreak     (id_ebreak),
+        .mret       (id_mret),
         .uses_rs1   (id_uses_rs1),
         .uses_rs2   (id_uses_rs2)
     );
@@ -138,7 +146,8 @@ module riscv32_top #(
         .imm  (id_imm)
     );
 
-    // WB signals declared here for register file connection
+    // WB signals declared ahead of Register File
+    reg         wb_valid;
     reg         wb_reg_write;
     reg  [4:0]  wb_rd;
     wire [31:0] wb_data;
@@ -159,8 +168,9 @@ module riscv32_top #(
     );
 
     // ========================================================================
-    // ID/EX Pipeline Register
+    // ID/EX Pipeline Register (strictly separated async reset vs sync flush)
     // ========================================================================
+    reg        ex_valid;
     reg        ex_reg_write;
     reg        ex_mem_read;
     reg        ex_mem_write;
@@ -171,12 +181,18 @@ module riscv32_top #(
     reg        ex_branch;
     reg        ex_jump;
     reg        ex_jalr;
+    reg        ex_csr_en;
+    reg        ex_csr_imm;
+    reg        ex_ecall;
+    reg        ex_ebreak;
+    reg        ex_mret;
 
     reg [31:0] ex_pc;
     reg [31:0] ex_pc_plus4;
     reg [31:0] ex_rs1_data;
     reg [31:0] ex_rs2_data;
     reg [31:0] ex_imm;
+    reg [11:0] ex_csr_addr;
     reg [4:0]  ex_rs1;
     reg [4:0]  ex_rs2;
     reg [4:0]  ex_rd;
@@ -184,6 +200,7 @@ module riscv32_top #(
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            ex_valid      <= 1'b0;
             ex_reg_write  <= 1'b0;
             ex_mem_read   <= 1'b0;
             ex_mem_write  <= 1'b0;
@@ -194,16 +211,23 @@ module riscv32_top #(
             ex_branch     <= 1'b0;
             ex_jump       <= 1'b0;
             ex_jalr       <= 1'b0;
+            ex_csr_en     <= 1'b0;
+            ex_csr_imm    <= 1'b0;
+            ex_ecall      <= 1'b0;
+            ex_ebreak     <= 1'b0;
+            ex_mret       <= 1'b0;
             ex_pc         <= 32'd0;
             ex_pc_plus4   <= 32'd0;
             ex_rs1_data   <= 32'd0;
             ex_rs2_data   <= 32'd0;
             ex_imm        <= 32'd0;
+            ex_csr_addr   <= 12'd0;
             ex_rs1        <= 5'd0;
             ex_rs2        <= 5'd0;
             ex_rd         <= 5'd0;
             ex_funct3     <= 3'd0;
         end else if (flush_ex) begin
+            ex_valid      <= 1'b0;
             ex_reg_write  <= 1'b0;
             ex_mem_read   <= 1'b0;
             ex_mem_write  <= 1'b0;
@@ -214,16 +238,23 @@ module riscv32_top #(
             ex_branch     <= 1'b0;
             ex_jump       <= 1'b0;
             ex_jalr       <= 1'b0;
+            ex_csr_en     <= 1'b0;
+            ex_csr_imm    <= 1'b0;
+            ex_ecall      <= 1'b0;
+            ex_ebreak     <= 1'b0;
+            ex_mret       <= 1'b0;
             ex_pc         <= 32'd0;
             ex_pc_plus4   <= 32'd0;
             ex_rs1_data   <= 32'd0;
             ex_rs2_data   <= 32'd0;
             ex_imm        <= 32'd0;
+            ex_csr_addr   <= 12'd0;
             ex_rs1        <= 5'd0;
             ex_rs2        <= 5'd0;
             ex_rd         <= 5'd0;
             ex_funct3     <= 3'd0;
         end else begin
+            ex_valid      <= id_valid;
             ex_reg_write  <= id_reg_write;
             ex_mem_read   <= id_mem_read;
             ex_mem_write  <= id_mem_write;
@@ -234,11 +265,17 @@ module riscv32_top #(
             ex_branch     <= id_branch;
             ex_jump       <= id_jump;
             ex_jalr       <= id_jalr;
+            ex_csr_en     <= id_csr_en;
+            ex_csr_imm    <= id_csr_imm;
+            ex_ecall      <= id_ecall;
+            ex_ebreak     <= id_ebreak;
+            ex_mret       <= id_mret;
             ex_pc         <= id_pc;
             ex_pc_plus4   <= id_pc_plus4;
             ex_rs1_data   <= id_rs1_data;
             ex_rs2_data   <= id_rs2_data;
             ex_imm        <= id_imm;
+            ex_csr_addr   <= id_imm12;
             ex_rs1        <= id_rs1;
             ex_rs2        <= id_rs2;
             ex_rd         <= id_rd;
@@ -247,13 +284,13 @@ module riscv32_top #(
     end
 
     // ========================================================================
-    // STAGE 3: EXECUTE (EX)
+    // STAGE 3: EXECUTE (EX) — ALU, Branch, Zicsr & Trap Resolution
     // ========================================================================
+    reg         mem_valid;
     reg         mem_reg_write;
     reg  [4:0]  mem_rd;
     wire [31:0] mem_fwd_data;
 
-    // Forwarding muxes for rs1 and rs2
     reg [31:0] fwd_a_val;
     reg [31:0] fwd_b_val;
 
@@ -271,7 +308,6 @@ module riscv32_top #(
         endcase
     end
 
-    // ALU operand selection
     reg [31:0] alu_in_a;
     always @(*) begin
         case (ex_alu_src_a)
@@ -291,7 +327,7 @@ module riscv32_top #(
         .result (ex_alu_result)
     );
 
-    // Branch evaluation and jump/branch target computation
+    // Branch comparator
     wire ex_branch_cond;
     branch_unit u_branch (
         .rs1_val (fwd_a_val),
@@ -300,31 +336,64 @@ module riscv32_top #(
         .taken   (ex_branch_cond)
     );
 
-    assign ex_take_branch = ex_jump | ex_jalr | (ex_branch & ex_branch_cond);
-    assign ex_target_pc   = ex_jalr ? ((fwd_a_val + ex_imm) & ~32'd1) :
-                                      (ex_pc + ex_imm);
+    // Zicsr & M-mode Trap Unit (executes in EX so CSR writes take effect immediately)
+    wire [31:0] csr_wdata_in = ex_csr_imm ? {27'd0, ex_rs1} : fwd_a_val;
+    wire [31:0] ex_csr_rdata;
+    wire [31:0] csr_mtvec;
+    wire [31:0] csr_mepc;
+
+    csr u_csr (
+        .clk         (clk),
+        .rst_n       (rst_n),
+        .csr_addr    (ex_csr_addr),
+        .funct3_lo   (ex_funct3[1:0]),
+        .csr_en      (ex_csr_en),
+        .ecall       (ex_ecall),
+        .ebreak      (ex_ebreak),
+        .mret        (ex_mret),
+        .inst_retire (wb_valid),
+        .pc          (ex_pc),
+        .csr_wdata   (csr_wdata_in),
+        .rs1_is_zero (ex_rs1 == 5'd0),
+        .csr_rdata   (ex_csr_rdata),
+        .mtvec       (csr_mtvec),
+        .mepc        (csr_mepc)
+    );
+
+    // Unified control-flow redirect: branches, jumps, ECALL/EBREAK traps, MRET
+    wire ex_take_branch = ex_jump | ex_jalr | (ex_branch & ex_branch_cond);
+    wire ex_trap_taken  = ex_ecall | ex_ebreak;
+    assign ex_redirect  = ex_take_branch | ex_trap_taken | ex_mret;
+
+    assign ex_target_pc = ex_trap_taken ? csr_mtvec :
+                          ex_mret       ? csr_mepc  :
+                          ex_jalr       ? ((fwd_a_val + ex_imm) & ~32'd1) :
+                                          (ex_pc + ex_imm);
+
+    // EX stage writeback candidate (CSR read value overrides ALU output on CSR ops)
+    wire [31:0] ex_exec_result = ex_csr_en ? ex_csr_rdata : ex_alu_result;
 
     // Hazard Detection & Forwarding Unit
     hazard_unit u_hazard (
-        .ex_rs1         (ex_rs1),
-        .ex_rs2         (ex_rs2),
-        .mem_rd         (mem_rd),
-        .mem_reg_write  (mem_reg_write),
-        .wb_rd          (wb_rd),
-        .wb_reg_write   (wb_reg_write),
-        .id_rs1         (id_rs1),
-        .id_rs2         (id_rs2),
-        .id_uses_rs1    (id_uses_rs1),
-        .id_uses_rs2    (id_uses_rs2),
-        .ex_rd          (ex_rd),
-        .ex_mem_read    (ex_mem_read),
-        .ex_take_branch (ex_take_branch),
-        .forward_a      (forward_a),
-        .forward_b      (forward_b),
-        .stall_if       (stall_if),
-        .stall_id       (stall_id),
-        .flush_id       (flush_id),
-        .flush_ex       (flush_ex)
+        .ex_rs1        (ex_rs1),
+        .ex_rs2        (ex_rs2),
+        .mem_rd        (mem_rd),
+        .mem_reg_write (mem_reg_write),
+        .wb_rd         (wb_rd),
+        .wb_reg_write  (wb_reg_write),
+        .id_rs1        (id_rs1),
+        .id_rs2        (id_rs2),
+        .id_uses_rs1   (id_uses_rs1),
+        .id_uses_rs2   (id_uses_rs2),
+        .ex_rd         (ex_rd),
+        .ex_mem_read   (ex_mem_read),
+        .ex_redirect   (ex_redirect),
+        .forward_a     (forward_a),
+        .forward_b     (forward_b),
+        .stall_if      (stall_if),
+        .stall_id      (stall_id),
+        .flush_id      (flush_id),
+        .flush_ex      (flush_ex)
     );
 
     // ========================================================================
@@ -342,6 +411,7 @@ module riscv32_top #(
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            mem_valid      <= 1'b0;
             mem_reg_write  <= 1'b0;
             mem_mem_read   <= 1'b0;
             mem_mem_write  <= 1'b0;
@@ -354,6 +424,7 @@ module riscv32_top #(
             mem_rd         <= 5'd0;
             mem_funct3     <= 3'd0;
         end else begin
+            mem_valid      <= ex_valid;
             mem_reg_write  <= ex_reg_write;
             mem_mem_read   <= ex_mem_read;
             mem_mem_write  <= ex_mem_write;
@@ -361,31 +432,63 @@ module riscv32_top #(
             mem_jump       <= ex_jump;
             mem_jalr       <= ex_jalr;
             mem_pc_plus4   <= ex_pc_plus4;
-            mem_alu_result <= ex_alu_result;
-            mem_store_data <= fwd_b_val; // Forwarded store value
+            mem_alu_result <= ex_exec_result;
+            mem_store_data <= fwd_b_val;
             mem_rd         <= ex_rd;
             mem_funct3     <= ex_funct3;
         end
     end
 
     // ========================================================================
-    // STAGE 4: MEMORY ACCESS (MEM)
+    // STAGE 4: MEMORY ACCESS (MEM) — LSU + Unified Dual-Port RAM + MMIO UART
     // ========================================================================
-    wire [31:0] mem_read_data;
-
-    // Value forwarded from EX/MEM to EX (handles JAL/JALR link address too)
     assign mem_fwd_data = (mem_jump | mem_jalr) ? mem_pc_plus4 : mem_alu_result;
 
-    data_mem #(
-        .DEPTH_BYTES (DMEM_BYTES)
-    ) u_dmem (
-        .clk        (clk),
-        .mem_read   (mem_mem_read),
-        .mem_write  (mem_mem_write),
-        .funct3     (mem_funct3),
-        .addr       (mem_alu_result),
-        .write_data (mem_store_data),
-        .read_data  (mem_read_data)
+    wire        lsu_d_we;
+    wire [31:0] lsu_d_addr;
+    wire [31:0] lsu_d_wdata;
+    wire [3:0]  lsu_d_wstrb;
+    wire [31:0] mem_raw_rdata;
+    wire [31:0] mem_read_data;
+
+    lsu u_lsu (
+        .mem_read  (mem_mem_read),
+        .mem_write (mem_mem_write),
+        .funct3    (mem_funct3),
+        .addr      (mem_alu_result),
+        .wdata     (mem_store_data),
+        .rdata     (mem_read_data),
+        .d_rdata   (mem_raw_rdata),
+        .d_we      (lsu_d_we),
+        .d_addr    (lsu_d_addr),
+        .d_wdata   (lsu_d_wdata),
+        .d_wstrb   (lsu_d_wstrb)
+    );
+
+    // MMIO Address Decode (UART TX at 0x1000_0000)
+    wire is_uart_mmio = (lsu_d_addr == `UART_MMIO_ADDR);
+    wire uart_we      = lsu_d_we && is_uart_mmio;
+    wire ram_we       = lsu_d_we && !is_uart_mmio;
+
+    unified_mem #(
+        .MEM_BYTES (MEM_BYTES),
+        .TEXT_END  (TEXT_END),
+        .HEX_FILE  (HEX_FILE)
+    ) u_mem (
+        .clk      (clk),
+        .if_addr  (if_pc),
+        .if_rdata (if_inst),
+        .d_we     (ram_we),
+        .d_addr   (lsu_d_addr),
+        .d_wdata  (lsu_d_wdata),
+        .d_wstrb  (lsu_d_wstrb),
+        .d_rdata  (mem_raw_rdata)
+    );
+
+    uart_sim u_uart (
+        .clk  (clk),
+        .we   (uart_we),
+        .data (mem_store_data[7:0])
     );
 
     // ========================================================================
@@ -400,6 +503,7 @@ module riscv32_top #(
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
+            wb_valid      <= 1'b0;
             wb_reg_write  <= 1'b0;
             wb_mem_to_reg <= 1'b0;
             wb_jump       <= 1'b0;
@@ -409,6 +513,7 @@ module riscv32_top #(
             wb_mem_data   <= 32'd0;
             wb_rd         <= 5'd0;
         end else begin
+            wb_valid      <= mem_valid;
             wb_reg_write  <= mem_reg_write;
             wb_mem_to_reg <= mem_mem_to_reg;
             wb_jump       <= mem_jump;
@@ -427,12 +532,12 @@ module riscv32_top #(
                      wb_mem_to_reg       ? wb_mem_data :
                                            wb_alu_result;
 
-    // Debug / observability outputs
-    assign pc_out         = pc_reg;
-    assign inst_out       = if_inst;
-    assign alu_result_out = ex_alu_result;
-    assign wb_we_out      = wb_reg_write;
-    assign wb_rd_out      = wb_rd;
-    assign wb_data_out    = wb_data;
+    // Top-level outputs (compact Basys-3 friendly pinout)
+    assign uart_tx_valid   = uart_we;
+    assign uart_tx_byte    = mem_store_data[7:0];
+    assign pc_low_out      = if_pc[15:0];
+    assign wb_we_out       = wb_reg_write;
+    assign wb_rd_out       = wb_rd;
+    assign wb_data_low_out = wb_data[15:0];
 
 endmodule

@@ -1,5 +1,5 @@
 // ============================================================================
-// File: branch_unit.v
+// File: rtl/core/branch_unit.v
 // Description: RV32I Branch Comparator (BEQ, BNE, BLT, BGE, BLTU, BGEU)
 // ============================================================================
 

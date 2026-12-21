@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-RV32I Assembler & Golden ISA Reference Simulator
-Assembles RV32I assembly (.s) into 32-bit hex machine code (program.hex)
-for Verilog $readmemh(), and optionally executes the program to print
-golden register/memory values for testbench verification.
+RV32I + Zicsr Assembler & Golden SoC Reference Simulator
+- Assembles RV32I + Zicsr + M-mode trap assembly (.s) into 32-bit hex (.hex)
+  for unified_mem.v ($readmemh).
+- Simulates unified 16 KiB RAM (with .text write-protection < 0x2000),
+  Machine-mode CSRs/traps (ECALL/EBREAK/MRET), and MMIO UART (0x1000_0000).
 """
 
 import argparse
 import re
-import sys
 
 ABI_REGS = {
     "zero": 0, "ra": 1, "sp": 2, "gp": 3, "tp": 4,
@@ -21,12 +21,34 @@ ABI_REGS = {
 for i in range(32):
     ABI_REGS[f"x{i}"] = i
 
+CSR_NAMES = {
+    "mstatus": 0x300,
+    "mtvec": 0x305,
+    "mscratch": 0x340,
+    "mepc": 0x341,
+    "mcause": 0x342,
+    "mtval": 0x343,
+    "mcycle": 0xB00,
+    "minstret": 0xB02,
+}
+
+TEXT_END = 0x2000
+MEM_BYTES = 16384
+UART_ADDR = 0x10000000
+
 
 def parse_reg(tok: str) -> int:
     t = tok.strip().lower()
     if t not in ABI_REGS:
         raise ValueError(f"Unknown register: {tok}")
     return ABI_REGS[t]
+
+
+def parse_csr(tok: str) -> int:
+    t = tok.strip().lower()
+    if t in CSR_NAMES:
+        return CSR_NAMES[t]
+    return int(t, 0) & 0xFFF
 
 
 def parse_imm(tok: str, labels: dict, pc: int) -> int:
@@ -128,6 +150,13 @@ def expand_pseudo(line: str):
         return [f"jalr x0, {args[0]}, 0"]
     if op == "ret":
         return ["jalr x0, x1, 0"]
+    if op == "csrr":
+        return [f"csrrs {args[0]}, {args[1]}, x0"]
+    if op == "csrw":
+        return [f"csrrw x0, {args[0]}, {args[1]}"]
+    if op == "la":
+        # Expand to 2-instruction PC-relative AUIPC + ADDI placeholder
+        return [f"__la_auipc {args[0]}, {args[1]}", f"__la_addi {args[0]}, {args[1]}"]
     if op == "li":
         rd = args[0]
         val = int(args[1], 0) & 0xFFFFFFFF
@@ -150,14 +179,13 @@ def parse_mem_operand(op_str: str):
 
 
 def assemble(src_text: str):
-    # Pass 1: strip comments, collect labels and expanded instructions
     labels = {}
     instructions = []
     pc = 0
 
     for raw_line in src_text.splitlines():
         line = re.sub(r"(#|//).*$", "", raw_line).strip()
-        if not line:
+        if not line or line.startswith("."):
             continue
         while ":" in line:
             label, rest = line.split(":", 1)
@@ -165,13 +193,12 @@ def assemble(src_text: str):
             if label:
                 labels[label] = pc
             line = rest.strip()
-        if not line:
+        if not line or line.startswith("."):
             continue
         for inst_line in expand_pseudo(line):
             instructions.append((pc, inst_line))
             pc += 4
 
-    # Pass 2: encode each instruction
     R_OPS = {
         "add": (0b000, 0x00), "sub": (0b000, 0x20),
         "sll": (0b001, 0x00), "slt": (0b010, 0x00),
@@ -192,15 +219,27 @@ def assemble(src_text: str):
         "beq": 0b000, "bne": 0b001, "blt": 0b100,
         "bge": 0b101, "bltu": 0b110, "bgeu": 0b111,
     }
+    CSR_REG = {"csrrw": 0b001, "csrrs": 0b010, "csrrc": 0b011}
+    CSR_IMM = {"csrrwi": 0b101, "csrrsi": 0b110, "csrrci": 0b111}
 
     words = []
     for pc, inst_line in instructions:
-        m = re.match(r"^(\w+)\s*(.*)$", inst_line)
+        m = re.match(r"^(\S+)\s*(.*)$", inst_line)
         op = m.group(1).lower()
         rest = m.group(2).strip()
         args = [a.strip() for a in rest.split(",")] if rest else []
 
-        if op in R_OPS:
+        if op == "__la_auipc":
+            rd = parse_reg(args[0])
+            delta = labels[args[1]] - pc
+            upper = ((delta + 0x800) >> 12) & 0xFFFFF
+            word = encode_u(0b0010111, rd, upper)
+        elif op == "__la_addi":
+            rd = parse_reg(args[0])
+            delta = labels[args[1]] - (pc - 4)
+            lower = sext(delta & 0xFFF, 12)
+            word = encode_i(0b0010011, rd, 0b000, rd, lower)
+        elif op in R_OPS:
             f3, f7 = R_OPS[op]
             word = encode_r(0b0110011, parse_reg(args[0]), f3, parse_reg(args[1]), parse_reg(args[2]), f7)
         elif op in I_ALU:
@@ -232,6 +271,17 @@ def assemble(src_text: str):
                 rs1 = parse_reg(args[1])
                 imm = parse_imm(args[2], labels, pc)
             word = encode_i(0b1100111, parse_reg(args[0]), 0b000, rs1, imm)
+        elif op in CSR_REG:
+            word = encode_i(0b1110011, parse_reg(args[0]), CSR_REG[op], parse_reg(args[2]), parse_csr(args[1]))
+        elif op in CSR_IMM:
+            uimm = int(args[2], 0) & 0x1F
+            word = encode_i(0b1110011, parse_reg(args[0]), CSR_IMM[op], uimm, parse_csr(args[1]))
+        elif op == "ecall":
+            word = 0x00000073
+        elif op == "ebreak":
+            word = 0x00100073
+        elif op == "mret":
+            word = 0x30200073
         else:
             raise ValueError(f"Unsupported instruction at PC=0x{pc:04x}: {inst_line}")
 
@@ -239,116 +289,90 @@ def assemble(src_text: str):
     return words
 
 
-def simulate(words, max_steps=500):
-    """Golden RV32I architectural simulator to verify assembled machine code."""
-    imem = {pc: w for pc, w, _ in words}
-    dmem = bytearray(4096)
+def simulate(words, max_steps=5000):
+    """Golden RV32I + Zicsr + Unified Memory + MMIO UART reference simulator."""
+    ram = bytearray(MEM_BYTES)
+    for pc, w, _ in words:
+        for k in range(4):
+            ram[pc + k] = (w >> (8 * k)) & 0xFF
+
     regs = [0] * 32
+    csrs = {0x300: 0x1800, 0x305: 0, 0x340: 0, 0x341: 0, 0x342: 0, 0x343: 0, 0xB00: 0, 0xB02: 0}
+    uart_out = []
     pc = 0
 
-    for step in range(max_steps):
-        if pc not in imem:
+    for _ in range(max_steps):
+        if pc >= MEM_BYTES:
             break
-        w = imem[pc]
+        w = ram[pc] | (ram[pc + 1] << 8) | (ram[pc + 2] << 16) | (ram[pc + 3] << 24)
         op = w & 0x7F
         rd = (w >> 7) & 0x1F
         f3 = (w >> 12) & 0x7
         rs1 = (w >> 15) & 0x1F
         rs2 = (w >> 20) & 0x1F
         f7 = (w >> 25) & 0x7F
+        imm12 = (w >> 20) & 0xFFF
 
         next_pc = (pc + 4) & 0xFFFFFFFF
         v1 = regs[rs1] & 0xFFFFFFFF
         v2 = regs[rs2] & 0xFFFFFFFF
 
         if op == 0b0110011:  # OP
-            if f3 == 0 and f7 == 0:
-                res = (v1 + v2) & 0xFFFFFFFF
-            elif f3 == 0 and f7 == 0x20:
-                res = (v1 - v2) & 0xFFFFFFFF
-            elif f3 == 1:
-                res = (v1 << (v2 & 0x1F)) & 0xFFFFFFFF
-            elif f3 == 2:
-                res = 1 if sext(v1, 32) < sext(v2, 32) else 0
-            elif f3 == 3:
-                res = 1 if v1 < v2 else 0
-            elif f3 == 4:
-                res = v1 ^ v2
-            elif f3 == 5 and f7 == 0:
-                res = v1 >> (v2 & 0x1F)
-            elif f3 == 5 and f7 == 0x20:
-                res = (sext(v1, 32) >> (v2 & 0x1F)) & 0xFFFFFFFF
-            elif f3 == 6:
-                res = v1 | v2
-            elif f3 == 7:
-                res = v1 & v2
+            if f3 == 0 and f7 == 0:      res = (v1 + v2) & 0xFFFFFFFF
+            elif f3 == 0 and f7 == 0x20: res = (v1 - v2) & 0xFFFFFFFF
+            elif f3 == 1:                res = (v1 << (v2 & 0x1F)) & 0xFFFFFFFF
+            elif f3 == 2:                res = 1 if sext(v1, 32) < sext(v2, 32) else 0
+            elif f3 == 3:                res = 1 if v1 < v2 else 0
+            elif f3 == 4:                res = v1 ^ v2
+            elif f3 == 5 and f7 == 0:    res = v1 >> (v2 & 0x1F)
+            elif f3 == 5 and f7 == 0x20: res = (sext(v1, 32) >> (v2 & 0x1F)) & 0xFFFFFFFF
+            elif f3 == 6:                res = v1 | v2
+            elif f3 == 7:                res = v1 & v2
             regs[rd] = res
         elif op == 0b0010011:  # OP-IMM
             imm = sext(w >> 20, 12)
             shamt = (w >> 20) & 0x1F
-            if f3 == 0:
-                res = (v1 + imm) & 0xFFFFFFFF
-            elif f3 == 1:
-                res = (v1 << shamt) & 0xFFFFFFFF
-            elif f3 == 2:
-                res = 1 if sext(v1, 32) < imm else 0
-            elif f3 == 3:
-                res = 1 if v1 < (imm & 0xFFFFFFFF) else 0
-            elif f3 == 4:
-                res = v1 ^ (imm & 0xFFFFFFFF)
-            elif f3 == 5 and f7 == 0:
-                res = v1 >> shamt
-            elif f3 == 5 and f7 == 0x20:
-                res = (sext(v1, 32) >> shamt) & 0xFFFFFFFF
-            elif f3 == 6:
-                res = v1 | (imm & 0xFFFFFFFF)
-            elif f3 == 7:
-                res = v1 & (imm & 0xFFFFFFFF)
+            if f3 == 0:                  res = (v1 + imm) & 0xFFFFFFFF
+            elif f3 == 1:                res = (v1 << shamt) & 0xFFFFFFFF
+            elif f3 == 2:                res = 1 if sext(v1, 32) < imm else 0
+            elif f3 == 3:                res = 1 if v1 < (imm & 0xFFFFFFFF) else 0
+            elif f3 == 4:                res = v1 ^ (imm & 0xFFFFFFFF)
+            elif f3 == 5 and f7 == 0:    res = v1 >> shamt
+            elif f3 == 5 and f7 == 0x20: res = (sext(v1, 32) >> shamt) & 0xFFFFFFFF
+            elif f3 == 6:                res = v1 | (imm & 0xFFFFFFFF)
+            elif f3 == 7:                res = v1 & (imm & 0xFFFFFFFF)
             regs[rd] = res
         elif op == 0b0000011:  # LOAD
-            addr = (v1 + sext(w >> 20, 12)) & 0xFFF
-            if f3 == 0:
-                regs[rd] = sext(dmem[addr], 8) & 0xFFFFFFFF
-            elif f3 == 1:
-                val = dmem[addr] | (dmem[(addr + 1) & 0xFFF] << 8)
-                regs[rd] = sext(val, 16) & 0xFFFFFFFF
-            elif f3 == 2:
-                regs[rd] = (
-                    dmem[addr]
-                    | (dmem[(addr + 1) & 0xFFF] << 8)
-                    | (dmem[(addr + 2) & 0xFFF] << 16)
-                    | (dmem[(addr + 3) & 0xFFF] << 24)
-                )
-            elif f3 == 4:
-                regs[rd] = dmem[addr]
-            elif f3 == 5:
-                regs[rd] = dmem[addr] | (dmem[(addr + 1) & 0xFFF] << 8)
+            addr = (v1 + sext(w >> 20, 12)) & 0xFFFFFFFF
+            if addr < MEM_BYTES:
+                if f3 == 0:   regs[rd] = sext(ram[addr], 8) & 0xFFFFFFFF
+                elif f3 == 1: regs[rd] = sext(ram[addr] | (ram[addr + 1] << 8), 16) & 0xFFFFFFFF
+                elif f3 == 2: regs[rd] = ram[addr] | (ram[addr + 1] << 8) | (ram[addr + 2] << 16) | (ram[addr + 3] << 24)
+                elif f3 == 4: regs[rd] = ram[addr]
+                elif f3 == 5: regs[rd] = ram[addr] | (ram[addr + 1] << 8)
+            else:
+                regs[rd] = 0
         elif op == 0b0100011:  # STORE
             imm = sext(((w >> 25) << 5) | ((w >> 7) & 0x1F), 12)
-            addr = (v1 + imm) & 0xFFF
-            if f3 == 0:
-                dmem[addr] = v2 & 0xFF
-            elif f3 == 1:
-                dmem[addr] = v2 & 0xFF
-                dmem[(addr + 1) & 0xFFF] = (v2 >> 8) & 0xFF
-            elif f3 == 2:
-                for k in range(4):
-                    dmem[(addr + k) & 0xFFF] = (v2 >> (8 * k)) & 0xFF
+            addr = (v1 + imm) & 0xFFFFFFFF
+            if addr == UART_ADDR:
+                uart_out.append(chr(v2 & 0xFF))
+            elif TEXT_END <= addr < MEM_BYTES:
+                if f3 == 0:
+                    ram[addr] = v2 & 0xFF
+                elif f3 == 1:
+                    ram[addr] = v2 & 0xFF
+                    ram[addr + 1] = (v2 >> 8) & 0xFF
+                elif f3 == 2:
+                    for k in range(4):
+                        ram[addr + k] = (v2 >> (8 * k)) & 0xFF
         elif op == 0b1100011:  # BRANCH
-            imm = sext(
-                (((w >> 31) & 1) << 12)
-                | (((w >> 7) & 1) << 11)
-                | (((w >> 25) & 0x3F) << 5)
-                | (((w >> 8) & 0xF) << 1),
-                13,
-            )
+            imm = sext((((w >> 31) & 1) << 12) | (((w >> 7) & 1) << 11) | (((w >> 25) & 0x3F) << 5) | (((w >> 8) & 0xF) << 1), 13)
             cond = (
-                (f3 == 0 and v1 == v2)
-                or (f3 == 1 and v1 != v2)
+                (f3 == 0 and v1 == v2) or (f3 == 1 and v1 != v2)
                 or (f3 == 4 and sext(v1, 32) < sext(v2, 32))
                 or (f3 == 5 and sext(v1, 32) >= sext(v2, 32))
-                or (f3 == 6 and v1 < v2)
-                or (f3 == 7 and v1 >= v2)
+                or (f3 == 6 and v1 < v2) or (f3 == 7 and v1 >= v2)
             )
             if cond:
                 next_pc = (pc + imm) & 0xFFFFFFFF
@@ -357,35 +381,57 @@ def simulate(words, max_steps=500):
         elif op == 0b0010111:  # AUIPC
             regs[rd] = (pc + (w & 0xFFFFF000)) & 0xFFFFFFFF
         elif op == 0b1101111:  # JAL
-            imm = sext(
-                (((w >> 31) & 1) << 20)
-                | (((w >> 12) & 0xFF) << 12)
-                | (((w >> 20) & 1) << 11)
-                | (((w >> 21) & 0x3FF) << 1),
-                21,
-            )
+            imm = sext((((w >> 31) & 1) << 20) | (((w >> 12) & 0xFF) << 12) | (((w >> 20) & 1) << 11) | (((w >> 21) & 0x3FF) << 1), 21)
             regs[rd] = next_pc
             next_pc = (pc + imm) & 0xFFFFFFFF
-            if next_pc == pc:  # Halt loop detected
+            if next_pc == pc:
                 regs[0] = 0
                 break
         elif op == 0b1100111:  # JALR
             imm = sext(w >> 20, 12)
-            target = (v1 + imm) & 0xFFFFFFFE
             regs[rd] = next_pc
-            next_pc = target
+            next_pc = (v1 + imm) & 0xFFFFFFFE
+        elif op == 0b1110011:  # SYSTEM (Zicsr + ECALL/EBREAK/MRET)
+            if f3 == 0:
+                if imm12 == 0x000:  # ECALL
+                    csrs[0x341] = pc
+                    csrs[0x342] = 11
+                    csrs[0x343] = 0
+                    next_pc = csrs[0x305]
+                elif imm12 == 0x001:  # EBREAK
+                    csrs[0x341] = pc
+                    csrs[0x342] = 3
+                    csrs[0x343] = pc
+                    next_pc = csrs[0x305]
+                elif imm12 == 0x302:  # MRET
+                    next_pc = csrs[0x341]
+            else:
+                old_val = csrs.get(imm12, 0)
+                wval = rs1 if (f3 & 4) else v1
+                f3_lo = f3 & 3
+                we = not ((f3_lo in (2, 3)) and rs1 == 0)
+                if we and imm12 in csrs:
+                    if f3_lo == 1:   new_val = wval
+                    elif f3_lo == 2: new_val = old_val | wval
+                    elif f3_lo == 3: new_val = old_val & (~wval & 0xFFFFFFFF)
+                    if imm12 in (0x305, 0x341):
+                        new_val &= 0xFFFFFFFC
+                    csrs[imm12] = new_val
+                regs[rd] = old_val
 
+        csrs[0xB00] += 1
+        csrs[0xB02] += 1
         regs[0] = 0
         pc = next_pc
 
-    return regs, dmem
+    return regs, ram, csrs, "".join(uart_out)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="RV32I Assembler & Golden Simulator")
+    parser = argparse.ArgumentParser(description="RV32I + Zicsr Assembler & Golden Simulator")
     parser.add_argument("input", help="Input .s assembly file")
     parser.add_argument("-o", "--output", required=True, help="Output .hex file")
-    parser.add_argument("--sim", action="store_true", help="Run golden ISA simulation")
+    parser.add_argument("--sim", action="store_true", help="Run golden SoC simulation")
     args = parser.parse_args()
 
     with open(args.input, "r", encoding="utf-8") as f:
@@ -397,13 +443,13 @@ def main():
 
     print(f"Assembled {len(words)} instructions -> {args.output}")
     if args.sim:
-        regs, dmem = simulate(words)
-        print("Golden Register State:")
+        regs, ram, csrs, uart_str = simulate(words)
+        if uart_str:
+            print(f"UART Output: {uart_str!r}")
+        print("Non-zero Golden Registers:")
         for i in range(32):
             if regs[i] != 0:
                 print(f"  x{i:02d} = 0x{regs[i]:08x} ({sext(regs[i], 32)})")
-        w0 = dmem[0] | (dmem[1] << 8) | (dmem[2] << 16) | (dmem[3] << 24)
-        print(f"  DMEM[0x00] = 0x{w0:08x}")
 
 
 if __name__ == "__main__":
