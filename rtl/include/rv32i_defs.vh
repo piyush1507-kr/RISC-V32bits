@@ -1,6 +1,6 @@
 // ============================================================================
 // File: rtl/include/rv32i_defs.vh
-// Description: RV32I + Zicsr Opcodes, CSR Addresses, Memory Map, and Encodings
+// Description: RV32I Base Opcodes, Memory Map, and Control Encodings
 // ============================================================================
 
 `ifndef RV32I_DEFS_VH
@@ -12,7 +12,7 @@
 `define MEM_TOTAL_BYTES 16384           // 16 KiB Unified Dual-Port RAM
 `define UART_MMIO_ADDR  32'h1000_0000   // Simulation / MMIO UART TX Byte Register
 
-// RV32I Base + Zicsr Opcodes (inst[6:0])
+// RV32I Base Opcodes (inst[6:0])
 `define OPCODE_LUI      7'b0110111
 `define OPCODE_AUIPC    7'b0010111
 `define OPCODE_JAL      7'b1101111
@@ -22,7 +22,6 @@
 `define OPCODE_STORE    7'b0100011
 `define OPCODE_OP_IMM   7'b0010011
 `define OPCODE_OP       7'b0110011
-`define OPCODE_SYSTEM   7'b1110011
 
 // ALU Operation Codes
 `define ALU_ADD         4'b0000
@@ -63,20 +62,6 @@
 `define FUNCT3_SB       3'b000
 `define FUNCT3_SH       3'b001
 `define FUNCT3_SW       3'b010
-
-// Machine-Mode CSR Addresses (Zicsr)
-`define CSR_MSTATUS     12'h300
-`define CSR_MTVEC       12'h305
-`define CSR_MSCRATCH    12'h340
-`define CSR_MEPC        12'h341
-`define CSR_MCAUSE      12'h342
-`define CSR_MTVAL       12'h343
-`define CSR_MCYCLE      12'hB00
-`define CSR_MINSTRET    12'hB02
-
-// Trap Cause Codes
-`define CAUSE_EBREAK    32'd3
-`define CAUSE_ECALL_M   32'd11
 
 // NOP Instruction (ADDI x0, x0, 0)
 `define INST_NOP        32'h0000_0013

@@ -1,6 +1,6 @@
 // ============================================================================
 // File: rtl/core/hazard_unit.v
-// Description: Data Forwarding + Load-Use Stall + Branch/Trap Flush Controller
+// Description: Data Forwarding + Load-Use Stall + Branch/Jump Flush Controller
 // ============================================================================
 
 `include "rv32i_defs.vh"
@@ -22,7 +22,7 @@ module hazard_unit (
     input  wire [4:0] ex_rd,
     input  wire       ex_mem_read,
 
-    // Control transfer / trap redirect input (from EX stage)
+    // Control transfer redirect input (from EX stage)
     input  wire       ex_redirect,
 
     // Outputs
@@ -56,7 +56,7 @@ module hazard_unit (
                              ((id_uses_rs1 && (ex_rd == id_rs1)) ||
                               (id_uses_rs2 && (ex_rd == id_rs2)));
 
-    // Branch/Jump/Trap redirect in EX overrides load-use stall
+    // Branch/Jump redirect in EX overrides load-use stall
     assign stall_if = load_use_hazard && !ex_redirect;
     assign stall_id = load_use_hazard && !ex_redirect;
     assign flush_id = ex_redirect;

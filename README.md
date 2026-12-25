@@ -1,8 +1,8 @@
-# RISC-V32bits — 32-Bit RISC-V (RV32I + Zicsr) 5-Stage Pipelined SoC
+# RISC-V32bits — 32-Bit RISC-V (RV32I) 5-Stage Pipelined Processor
 
 **Author:** Piyush Kumar
 
-A clean, modular, synthesizable **32-bit RISC-V (`RV32I + Zicsr`) 5-Stage Pipelined SoC** written in Verilog-2005 (`IF -> ID -> EX -> MEM -> WB`), featuring full data forwarding, load-use hazard stalling, Machine-mode traps (`ECALL`/`EBREAK`/`MRET`), a dedicated Load-Store Unit (`lsu.v`), unified dual-port memory with hardware `.text` write-protection, an MMIO UART console, a Python RV32I+Zicsr assembler & golden simulator, unit + SoC testbenches, and a Vivado Artix-7 (Basys 3) synthesis script.
+A clean, modular, synthesizable **32-bit RISC-V (`RV32I`) 5-Stage Pipelined Processor** written in Verilog-2005 (`IF -> ID -> EX -> MEM -> WB`), featuring full data forwarding, load-use hazard stalling, a dedicated Load-Store Unit (`lsu.v`), unified dual-port memory with hardware `.text` write-protection, an MMIO UART console, a Python RV32I assembler & golden simulator, unit + SoC testbenches, and a Vivado Artix-7 (Basys 3) synthesis script.
 
 ---
 
@@ -14,12 +14,12 @@ A clean, modular, synthesizable **32-bit RISC-V (`RV32I + Zicsr`) 5-Stage Pipeli
 +------+     +------+     +-----------+     +--------------------+     +------+
  pc_reg      Control       Fwd Muxes         LSU (byte-lane +          WB Mux
  Unified     ImmGen        ALU + Branch      4-bit d_wstrb)            (ALU /
- Mem (A)     RegFile       CSR / Traps       Unified Mem (B)            Mem /
-                           (Zicsr/ECALL)     MMIO UART (0x10000000)     PC+4)
+ Mem (A)     RegFile       Comparator        Unified Mem (B)            Mem /
+                                             MMIO UART (0x10000000)     PC+4)
                 ^            ^    |                 |                     |
                 |            |    +-----------------+---------------------+
                 |            +---- EX/MEM & MEM/WB Forwarding
-                +----------------- Load-Use Stall & Branch/Trap Flush (hazard_unit)
+                +----------------- Load-Use Stall & Branch/Jump Flush (hazard_unit)
 ```
 
 ### Key Features
@@ -27,17 +27,14 @@ A clean, modular, synthesizable **32-bit RISC-V (`RV32I + Zicsr`) 5-Stage Pipeli
   - R-Type & I-Type ALU (`ADD/SUB/SLL/SLT/SLTU/XOR/SRL/SRA/OR/AND` + immediates)
   - Loads & Stores (`LB/LH/LW/LBU/LHU`, `SB/SH/SW`) via dedicated byte-strobed **`lsu.v`**
   - Branches (`BEQ/BNE/BLT/BGE/BLTU/BGEU`), Jumps (`JAL/JALR`), Upper Immediates (`LUI/AUIPC`)
-- **Zicsr & Machine-Mode Traps (`rtl/core/csr.v`):**
-  - `CSRRW`, `CSRRS`, `CSRRC`, `CSRRWI`, `CSRRSI`, `CSRRCI` (with spec-compliant read-only protection when `rs1 == x0`)
-  - `ECALL`, `EBREAK`, `MRET` trap entry/return with `mstatus`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mtval`, `mcycle`, and `minstret`
 - **Unified Dual-Port Memory (`rtl/mem/unified_mem.v`):**
   - 16 KiB unified RAM with Port A (instruction fetch), Port B (4-bit byte-strobed data access), `+HEX=` runtime override, and **hardware `.text` write-protection** below `0x2000`
 - **MMIO UART Peripheral (`rtl/periph/uart_sim.v`):**
-  - Writes to `0x1000_0000` stream ASCII characters to console (demonstrated by `programs/print.s` printing `"Hello World\n"` inside an `ECALL` trap handler!)
+  - Writes to `0x1000_0000` stream ASCII characters to console (demonstrated by `programs/print.s` printing `"Hello World\n"` via a `JAL`/`RET` subroutine)
 - **5-Stage Pipeline Hazard Handling (`rtl/core/hazard_unit.v`):**
-  - EX/MEM -> EX & MEM/WB -> EX forwarding (including `JAL`/`JALR` `PC+4`, CSR read values, and forwarded store data)
+  - EX/MEM -> EX & MEM/WB -> EX forwarding (including `JAL`/`JALR` `PC+4` and forwarded store data)
   - WB -> ID internal write-first register bypass
-  - 1-cycle load-use stall bubble and automatic IF/ID + ID/EX flush on branches, jumps, `ECALL`/`EBREAK`, and `MRET`
+  - 1-cycle load-use stall bubble and automatic IF/ID + ID/EX flush on taken branches and jumps
 - **FPGA Synthesis Ready (`vivado/synth.tcl`):**
   - Narrowed top-level debug I/O (< 50 pins, fits cleanly within Digilent Basys 3 `xc7a35tcpg236-1` 106 IOB limit) and batch Vivado synthesis/reporting script
 
@@ -59,18 +56,17 @@ A clean, modular, synthesizable **32-bit RISC-V (`RV32I + Zicsr`) 5-Stage Pipeli
 RISC-V32bits/
 ├── rtl/
 │   ├── include/
-│   │   └── rv32i_defs.vh      # Opcodes, CSR addresses, memory map & encodings
+│   │   └── rv32i_defs.vh      # RV32I opcodes, memory map & encodings
 │   ├── core/
 │   │   ├── pc_reg.v           # Program counter with stall & redirect
 │   │   ├── alu.v              # 32-bit RV32I ALU
 │   │   ├── regfile.v          # 32x32 register file (x0 = 0 + WB->ID bypass)
 │   │   ├── imm_gen.v          # I, S, B, U, J immediate generator
-│   │   ├── control_unit.v     # RV32I + Zicsr + M-mode trap decoder
+│   │   ├── control_unit.v     # RV32I base instruction decoder
 │   │   ├── branch_unit.v      # Signed/unsigned branch comparator
 │   │   ├── hazard_unit.v      # Forwarding, load-use stall, and flush logic
-│   │   ├── csr.v              # Zicsr & M-mode trap controller
 │   │   ├── lsu.v              # Byte-lane shifter & 4-bit write-strobe LSU
-│   │   └── riscv32_top.v      # 5-stage pipelined SoC top module
+│   │   └── riscv32_top.v      # 5-stage pipelined processor top module
 │   ├── mem/
 │   │   └── unified_mem.v      # 16 KiB dual-port unified RAM (.text write-protected)
 │   └── periph/
@@ -78,18 +74,17 @@ RISC-V32bits/
 ├── tb/
 │   ├── tb_alu.v               # Unit testbench: ALU (10 ops)
 │   ├── tb_regfile.v           # Unit testbench: RegFile (x0 + WB->ID bypass)
-│   ├── tb_csr.v               # Unit testbench: Zicsr & ECALL/MRET traps
-│   ├── tb_riscv32.v           # Full SoC testbench (test_all.hex)
-│   ├── tb_print.v             # Full SoC testbench (ECALL -> UART "Hello World")
-│   └── tb_bubble_sort.v       # Full SoC testbench (8-element in-place sort)
+│   ├── tb_riscv32.v           # Full core testbench (test_all.hex)
+│   ├── tb_print.v             # Full core testbench (JAL/RET -> UART "Hello World")
+│   └── tb_bubble_sort.v       # Full core testbench (8-element in-place sort)
 ├── programs/
-│   ├── test_all.s / .hex      # Full RV32I + Zicsr + hazards + .text guard + Fib(10)
+│   ├── test_all.s / .hex      # Full RV32I + hazards + .text guard + Fib(10)
 │   ├── sum.s / .hex           # Sum 1..20 = 210
 │   ├── fibonacci.s / .hex     # Fib(0..12) stored in .data (Fib(12) = 144)
 │   ├── bubble_sort.s / .hex   # In-place 8-element Bubble Sort in .data
-│   └── print.s / .hex         # Prints "Hello World\n" via ECALL trap -> UART MMIO
+│   └── print.s / .hex         # Prints "Hello World\n" via JAL/RET -> UART MMIO
 ├── scripts/
-│   └── rv32i_asm.py           # RV32I + Zicsr assembler & golden SoC simulator
+│   └── rv32i_asm.py           # RV32I assembler & golden reference simulator
 ├── vivado/
 │   └── synth.tcl              # Basys 3 (xc7a35tcpg236-1) batch synthesis script
 ├── docs/
@@ -108,10 +103,10 @@ make asm-all
 python scripts/rv32i_asm.py programs/print.s -o programs/print.hex --sim
 ```
 
-### 2. Run Unit & SoC Testbenches (Icarus Verilog)
+### 2. Run Unit & Core Testbenches (Icarus Verilog)
 ```bash
-make sim-all          # Runs tb_alu, tb_regfile, tb_csr, tb_riscv32, tb_print, tb_bubble_sort
-make sim-print        # Watch "Hello World" printed via ECALL -> MMIO UART
+make sim-all          # Runs tb_alu, tb_regfile, tb_riscv32, tb_print, tb_bubble_sort
+make sim-print        # Watch "Hello World" printed via JAL/RET -> MMIO UART
 make sim-sort         # Verify 8-element Bubble Sort in .data RAM
 ```
 

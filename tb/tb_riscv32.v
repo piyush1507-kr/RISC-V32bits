@@ -1,6 +1,6 @@
 // ============================================================================
 // File: tb/tb_riscv32.v
-// Description: Self-Checking SoC Testbench for 32-bit Pipelined RV32I+Zicsr CPU
+// Description: Self-Checking SoC Testbench for 32-bit Pipelined RV32I CPU
 //              Runs programs/test_all.hex by default (or +HEX=<file>)
 // ============================================================================
 
@@ -67,7 +67,7 @@ module tb_riscv32;
         repeat (5) @(posedge clk);
 
         $display("============================================================");
-        $display("  RISC-V32bits (RV32I + Zicsr SoC) End-to-End Verification");
+        $display("  RISC-V32bits (RV32I 5-Stage Core) End-to-End Verification");
         $display("  Completed in %0d cycles", cycles);
         $display("============================================================");
 
@@ -92,9 +92,8 @@ module tb_riscv32;
         check_reg(5'd19, 32'hFFFFFF88); // LB sign-extended
         check_reg(5'd20, 32'h00000088); // LBU zero-extended
         check_reg(5'd22, 32'h00000FFE); // SH + LHU
-        check_reg(5'd23, 32'd2);        // Branch flush (1) + ECALL trap handler (+1)
+        check_reg(5'd23, 32'd1);        // Branch flush verification
         check_reg(5'd26, 32'd21);       // JAL/JALR triple_fn(7)
-        check_reg(5'd29, 32'h12345678); // Zicsr mscratch readback
         check_reg(5'd31, 32'hCAFEBABE); // Sentinel
 
         // Verify .text[0] was NOT overwritten by illegal SW to 0x0000

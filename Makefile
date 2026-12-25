@@ -1,5 +1,5 @@
 # ============================================================================
-# Makefile for RISC-V32bits (RV32I + Zicsr 5-Stage Pipelined SoC)
+# Makefile for RISC-V32bits (RV32I 5-Stage Pipelined Processor)
 # ============================================================================
 
 INC_DIR  = rtl/include
@@ -11,13 +11,12 @@ CORE_RTL = \
 	rtl/core/control_unit.v \
 	rtl/core/branch_unit.v \
 	rtl/core/hazard_unit.v \
-	rtl/core/csr.v \
 	rtl/core/lsu.v \
 	rtl/mem/unified_mem.v \
 	rtl/periph/uart_sim.v \
 	rtl/core/riscv32_top.v
 
-.PHONY: all asm-all sim-all sim-alu sim-regfile sim-csr sim-top sim-print sim-sort xsim vivado-synth clean
+.PHONY: all asm-all sim-all sim-alu sim-regfile sim-top sim-print sim-sort xsim vivado-synth clean
 
 all: asm-all sim-all
 
@@ -36,10 +35,6 @@ sim-regfile:
 	iverilog -g2005 -I $(INC_DIR) -o sim_rf.vvp rtl/core/regfile.v tb/tb_regfile.v
 	vvp sim_rf.vvp
 
-sim-csr:
-	iverilog -g2005 -I $(INC_DIR) -o sim_csr.vvp rtl/core/csr.v tb/tb_csr.v
-	vvp sim_csr.vvp
-
 sim-top: asm-all
 	iverilog -g2005 -I $(INC_DIR) -o sim_top.vvp $(CORE_RTL) tb/tb_riscv32.v
 	vvp sim_top.vvp
@@ -52,7 +47,7 @@ sim-sort: asm-all
 	iverilog -g2005 -I $(INC_DIR) -o sim_sort.vvp $(CORE_RTL) tb/tb_bubble_sort.v
 	vvp sim_sort.vvp
 
-sim-all: sim-alu sim-regfile sim-csr sim-top sim-print sim-sort
+sim-all: sim-alu sim-regfile sim-top sim-print sim-sort
 
 xsim: asm-all
 	xvlog -i $(INC_DIR) $(CORE_RTL) tb/tb_riscv32.v

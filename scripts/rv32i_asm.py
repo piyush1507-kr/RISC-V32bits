@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-RV32I + Zicsr Assembler & Golden SoC Reference Simulator
-- Assembles RV32I + Zicsr + M-mode trap assembly (.s) into 32-bit hex (.hex)
+RV32I Assembler & Golden Reference Simulator
+- Assembles RV32I base integer assembly (.s) into 32-bit hex (.hex)
   for unified_mem.v ($readmemh).
-- Simulates unified 16 KiB RAM (with .text write-protection < 0x2000),
-  Machine-mode CSRs/traps (ECALL/EBREAK/MRET), and MMIO UART (0x1000_0000).
+- Simulates unified 16 KiB RAM (with .text write-protection < 0x2000)
+  and MMIO UART (0x1000_0000).
 """
 
 import argparse
@@ -21,17 +21,6 @@ ABI_REGS = {
 for i in range(32):
     ABI_REGS[f"x{i}"] = i
 
-CSR_NAMES = {
-    "mstatus": 0x300,
-    "mtvec": 0x305,
-    "mscratch": 0x340,
-    "mepc": 0x341,
-    "mcause": 0x342,
-    "mtval": 0x343,
-    "mcycle": 0xB00,
-    "minstret": 0xB02,
-}
-
 TEXT_END = 0x2000
 MEM_BYTES = 16384
 UART_ADDR = 0x10000000
@@ -42,13 +31,6 @@ def parse_reg(tok: str) -> int:
     if t not in ABI_REGS:
         raise ValueError(f"Unknown register: {tok}")
     return ABI_REGS[t]
-
-
-def parse_csr(tok: str) -> int:
-    t = tok.strip().lower()
-    if t in CSR_NAMES:
-        return CSR_NAMES[t]
-    return int(t, 0) & 0xFFF
 
 
 def parse_imm(tok: str, labels: dict, pc: int) -> int:
@@ -150,10 +132,6 @@ def expand_pseudo(line: str):
         return [f"jalr x0, {args[0]}, 0"]
     if op == "ret":
         return ["jalr x0, x1, 0"]
-    if op == "csrr":
-        return [f"csrrs {args[0]}, {args[1]}, x0"]
-    if op == "csrw":
-        return [f"csrrw x0, {args[0]}, {args[1]}"]
     if op == "la":
         # Expand to 2-instruction PC-relative AUIPC + ADDI placeholder
         return [f"__la_auipc {args[0]}, {args[1]}", f"__la_addi {args[0]}, {args[1]}"]
@@ -219,8 +197,6 @@ def assemble(src_text: str):
         "beq": 0b000, "bne": 0b001, "blt": 0b100,
         "bge": 0b101, "bltu": 0b110, "bgeu": 0b111,
     }
-    CSR_REG = {"csrrw": 0b001, "csrrs": 0b010, "csrrc": 0b011}
-    CSR_IMM = {"csrrwi": 0b101, "csrrsi": 0b110, "csrrci": 0b111}
 
     words = []
     for pc, inst_line in instructions:
@@ -271,17 +247,6 @@ def assemble(src_text: str):
                 rs1 = parse_reg(args[1])
                 imm = parse_imm(args[2], labels, pc)
             word = encode_i(0b1100111, parse_reg(args[0]), 0b000, rs1, imm)
-        elif op in CSR_REG:
-            word = encode_i(0b1110011, parse_reg(args[0]), CSR_REG[op], parse_reg(args[2]), parse_csr(args[1]))
-        elif op in CSR_IMM:
-            uimm = int(args[2], 0) & 0x1F
-            word = encode_i(0b1110011, parse_reg(args[0]), CSR_IMM[op], uimm, parse_csr(args[1]))
-        elif op == "ecall":
-            word = 0x00000073
-        elif op == "ebreak":
-            word = 0x00100073
-        elif op == "mret":
-            word = 0x30200073
         else:
             raise ValueError(f"Unsupported instruction at PC=0x{pc:04x}: {inst_line}")
 
@@ -290,14 +255,13 @@ def assemble(src_text: str):
 
 
 def simulate(words, max_steps=5000):
-    """Golden RV32I + Zicsr + Unified Memory + MMIO UART reference simulator."""
+    """Golden RV32I + Unified Memory + MMIO UART reference simulator."""
     ram = bytearray(MEM_BYTES)
     for pc, w, _ in words:
         for k in range(4):
             ram[pc + k] = (w >> (8 * k)) & 0xFF
 
     regs = [0] * 32
-    csrs = {0x300: 0x1800, 0x305: 0, 0x340: 0, 0x341: 0, 0x342: 0, 0x343: 0, 0xB00: 0, 0xB02: 0}
     uart_out = []
     pc = 0
 
@@ -311,7 +275,6 @@ def simulate(words, max_steps=5000):
         rs1 = (w >> 15) & 0x1F
         rs2 = (w >> 20) & 0x1F
         f7 = (w >> 25) & 0x7F
-        imm12 = (w >> 20) & 0xFFF
 
         next_pc = (pc + 4) & 0xFFFFFFFF
         v1 = regs[rs1] & 0xFFFFFFFF
@@ -391,47 +354,18 @@ def simulate(words, max_steps=5000):
             imm = sext(w >> 20, 12)
             regs[rd] = next_pc
             next_pc = (v1 + imm) & 0xFFFFFFFE
-        elif op == 0b1110011:  # SYSTEM (Zicsr + ECALL/EBREAK/MRET)
-            if f3 == 0:
-                if imm12 == 0x000:  # ECALL
-                    csrs[0x341] = pc
-                    csrs[0x342] = 11
-                    csrs[0x343] = 0
-                    next_pc = csrs[0x305]
-                elif imm12 == 0x001:  # EBREAK
-                    csrs[0x341] = pc
-                    csrs[0x342] = 3
-                    csrs[0x343] = pc
-                    next_pc = csrs[0x305]
-                elif imm12 == 0x302:  # MRET
-                    next_pc = csrs[0x341]
-            else:
-                old_val = csrs.get(imm12, 0)
-                wval = rs1 if (f3 & 4) else v1
-                f3_lo = f3 & 3
-                we = not ((f3_lo in (2, 3)) and rs1 == 0)
-                if we and imm12 in csrs:
-                    if f3_lo == 1:   new_val = wval
-                    elif f3_lo == 2: new_val = old_val | wval
-                    elif f3_lo == 3: new_val = old_val & (~wval & 0xFFFFFFFF)
-                    if imm12 in (0x305, 0x341):
-                        new_val &= 0xFFFFFFFC
-                    csrs[imm12] = new_val
-                regs[rd] = old_val
 
-        csrs[0xB00] += 1
-        csrs[0xB02] += 1
         regs[0] = 0
         pc = next_pc
 
-    return regs, ram, csrs, "".join(uart_out)
+    return regs, ram, "".join(uart_out)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="RV32I + Zicsr Assembler & Golden Simulator")
+    parser = argparse.ArgumentParser(description="RV32I Assembler & Golden Simulator")
     parser.add_argument("input", help="Input .s assembly file")
     parser.add_argument("-o", "--output", required=True, help="Output .hex file")
-    parser.add_argument("--sim", action="store_true", help="Run golden SoC simulation")
+    parser.add_argument("--sim", action="store_true", help="Run golden simulation")
     args = parser.parse_args()
 
     with open(args.input, "r", encoding="utf-8") as f:
@@ -443,7 +377,7 @@ def main():
 
     print(f"Assembled {len(words)} instructions -> {args.output}")
     if args.sim:
-        regs, ram, csrs, uart_str = simulate(words)
+        regs, ram, uart_str = simulate(words)
         if uart_str:
             print(f"UART Output: {uart_str!r}")
         print("Non-zero Golden Registers:")

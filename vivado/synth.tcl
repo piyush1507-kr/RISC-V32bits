@@ -16,7 +16,6 @@ set rtl_srcs [list \
     "rtl/core/control_unit.v" \
     "rtl/core/branch_unit.v" \
     "rtl/core/hazard_unit.v" \
-    "rtl/core/csr.v" \
     "rtl/core/lsu.v" \
     "rtl/mem/unified_mem.v" \
     "rtl/periph/uart_sim.v" \

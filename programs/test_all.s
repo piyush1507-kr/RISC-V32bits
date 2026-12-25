@@ -1,15 +1,14 @@
 # ============================================================================
 # File: programs/test_all.s
-# Description: Comprehensive RV32I + Zicsr + Unified-Memory Self-Checking Test
+# Description: Comprehensive RV32I + Unified-Memory Self-Checking Test
 # Tests:
 #   1. ALU R-type & I-type ops + EX/MEM & MEM/WB forwarding
 #   2. x0 immutability
 #   3. .data RAM (0x2000) Load/Store + Load-Use stall + .text write-protection
 #   4. Sub-word LSU (SB/SH/SW, LB/LBU/LH/LHU/LW)
 #   5. All branches (BEQ/BNE/BLT/BGEU) + pipeline flush
-#   6. Zicsr (CSRRW/CSRRS/CSRRC) + ECALL/MRET trap round-trip
-#   7. JAL/JALR subroutine call & Fibonacci(10) = 55
-#   8. PASS sentinel x31 = 0xCAFEBABE
+#   6. JAL/JALR subroutine call & Fibonacci(10) = 55
+#   7. PASS sentinel x31 = 0xCAFEBABE
 # ============================================================================
 
     .section .text
@@ -70,18 +69,11 @@ br_ok3:
 br_ok4:
     addi x23, x23, 1         # x23 = 1
 
-    # --- 5. Zicsr & M-Mode ECALL / MRET Trap Verification ---
-    csrw mscratch, x14       # mscratch = 0x12345678
-    csrr x29, mscratch       # x29 = 0x12345678 (Zicsr read-back)
-    la   x30, trap_handler
-    csrw mtvec, x30          # set trap vector
-    ecall                    # trap -> handler increments x23 (+1 -> x23=2) & returns!
-
-    # --- 6. Subroutine Call (JAL / JALR) ---
+    # --- 5. Subroutine Call (JAL / JALR) ---
     addi x24, x0, 7
     jal  x25, triple_fn      # x26 = 21
 
-    # --- 7. Fibonacci(10) Loop -> x15 = 55 ---
+    # --- 6. Fibonacci(10) Loop -> x15 = 55 ---
     addi x27, x0, 0          # a = 0
     addi x28, x0, 1          # b = 1
     addi x30, x0, 10         # count = 10
@@ -95,7 +87,7 @@ fib_loop:
 fib_done:
     addi x15, x27, 0         # x15 = 55
 
-    # --- 8. PASS Sentinel ---
+    # --- 7. PASS Sentinel ---
     li   x31, 0xCAFEBABE
 
 halt:
@@ -105,10 +97,3 @@ triple_fn:
     add  x26, x24, x24
     add  x26, x26, x24
     jalr x0, x25, 0
-
-trap_handler:
-    addi x23, x23, 1         # Prove ECALL trap handler executed (x23: 1 -> 2)
-    csrr x30, mepc
-    addi x30, x30, 4         # Skip past ECALL instruction
-    csrw mepc, x30
-    mret

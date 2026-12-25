@@ -1,48 +1,43 @@
 # ============================================================================
 # File: programs/print.s
-# Description: Prints "Hello World\n" via ECALL trap -> MMIO UART (0x10000000)
-#              Inspired by Sangam-SoC running on our 5-stage RV32I+Zicsr core!
+# Description: Prints "Hello World\n" via JAL/RET subroutine -> MMIO UART
+#              (0x10000000) using pure RV32I base instructions.
 # ============================================================================
 
     .section .text
     .globl _start
 _start:
-    la   t0, handler
-    csrw mtvec, t0           # Register M-mode trap handler
     lui  s0, 0x10000         # s0 = 0x1000_0000 (MMIO UART TX)
 
     li   a0, 0x48            # 'H'
-    ecall
+    jal  ra, putchar
     li   a0, 0x65            # 'e'
-    ecall
+    jal  ra, putchar
     li   a0, 0x6c            # 'l'
-    ecall
+    jal  ra, putchar
     li   a0, 0x6c            # 'l'
-    ecall
+    jal  ra, putchar
     li   a0, 0x6f            # 'o'
-    ecall
+    jal  ra, putchar
     li   a0, 0x20            # ' '
-    ecall
+    jal  ra, putchar
     li   a0, 0x57            # 'W'
-    ecall
+    jal  ra, putchar
     li   a0, 0x6f            # 'o'
-    ecall
+    jal  ra, putchar
     li   a0, 0x72            # 'r'
-    ecall
+    jal  ra, putchar
     li   a0, 0x6c            # 'l'
-    ecall
+    jal  ra, putchar
     li   a0, 0x64            # 'd'
-    ecall
+    jal  ra, putchar
     li   a0, 0x0a            # '\n'
-    ecall
+    jal  ra, putchar
 
     li   x31, 0xCAFEBABE
 done:
     j    done
 
-handler:
+putchar:
     sb   a0, 0(s0)           # Write ASCII byte to MMIO UART
-    csrr t1, mepc
-    addi t1, t1, 4           # Advance past ECALL
-    csrw mepc, t1
-    mret
+    ret

@@ -1,6 +1,6 @@
 // ============================================================================
 // File: tb/tb_print.v
-// Description: End-to-End Testbench verifying ECALL -> Trap Handler -> MMIO UART
+// Description: End-to-End Testbench verifying JAL/RET -> MMIO UART TX
 //              Expected console output: "Hello World\n"
 // ============================================================================
 
@@ -54,7 +54,7 @@ module tb_print;
         repeat (4) @(posedge clk);
 
         if (dut.u_regfile.regs[31] === 32'hCAFEBABE && char_count == 12) begin
-            $display("tb_print: PASS (12 UART chars via ECALL/MRET in %0d cycles)", cycles);
+            $display("tb_print: PASS (12 UART chars via JAL/RET in %0d cycles)", cycles);
         end else begin
             $display("tb_print: FAIL (sentinel=0x%08x, chars=%0d)", dut.u_regfile.regs[31], char_count);
         end
