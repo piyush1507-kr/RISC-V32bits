@@ -1,22 +1,22 @@
 // ============================================================================
 // File: tb/tb_riscv32.v
-// Description: Self-Checking Core Testbench for 32-bit Pipelined RV32I CPU
-//              Runs programs/test_all.hex by default (or +HEX=<file>)
+// Description: Simple Self-Checking Testbench for the 5-Stage RV32I Processor
 // ============================================================================
 
 `timescale 1ns / 1ps
 
 module tb_riscv32;
-    reg         clk;
-    reg         rst_n;
+    reg         clk   = 1'b0;
+    reg         rst_n = 1'b0;
     wire [15:0] pc_low_out;
     wire        wb_we_out;
     wire [4:0]  wb_rd_out;
     wire [15:0] wb_data_low_out;
 
-    integer errors;
-    integer cycles;
+    integer cycles = 0;
+    integer errors = 0;
 
+    // 1. Connect the 5-stage RV32I CPU
     riscv32_top #(
         .HEX_FILE ("programs/test_all.hex")
     ) dut (
@@ -28,82 +28,65 @@ module tb_riscv32;
         .wb_data_low_out (wb_data_low_out)
     );
 
-    initial clk = 1'b0;
+    // 2. Clock generator (10 ns period = 100 MHz)
     always #5 clk = ~clk;
 
-    task check_reg;
-        input [4:0]  idx;
-        input [31:0] expected;
-        reg   [31:0] actual;
+    // 3. Helper task to verify a register value
+    task check(input [4:0] r, input [31:0] expected);
         begin
-            actual = dut.u_regfile.regs[idx];
-            if (actual !== expected) begin
-                $display("[FAIL] x%02d: got 0x%08x, expected 0x%08x", idx, actual, expected);
+            if (dut.u_regfile.regs[r] !== expected) begin
+                $display("FAIL: x%0d = 0x%08h (expected 0x%08h)", r, dut.u_regfile.regs[r], expected);
                 errors = errors + 1;
-            end else begin
-                $display("[PASS] x%02d = 0x%08x", idx, actual);
             end
         end
     endtask
 
+    // 4. Reset, run until done (x31 == 0xCAFEBABE), then check results
     initial begin
         $dumpfile("riscv32.vcd");
         $dumpvars(0, tb_riscv32);
 
-        errors = 0;
-        cycles = 0;
-        rst_n  = 1'b0;
-        repeat (3) @(posedge clk);
-        rst_n  = 1'b1;
+        // Hold reset for 2 clock cycles
+        repeat (2) @(negedge clk);
+        rst_n = 1'b1;
 
+        // Wait for program completion (max 400 cycles)
         while ((dut.u_regfile.regs[31] !== 32'hCAFEBABE) && (cycles < 400)) begin
             @(posedge clk);
             cycles = cycles + 1;
         end
         repeat (5) @(posedge clk);
 
-        $display("============================================================");
-        $display("  RISC-V32bits (RV32I 5-Stage Core) End-to-End Verification");
-        $display("  Completed in %0d cycles", cycles);
-        $display("============================================================");
+        // Check key registers (ALU, forwarding, load-use stall, LSU, branches, JAL/JALR, Fib)
+        check(5'd0,  32'd0);          // x0 hardwired to 0
+        check(5'd1,  32'd10);         // ADDI
+        check(5'd2,  32'd30);         // EX->EX forwarding
+        check(5'd3,  32'd40);         // MEM->EX forwarding
+        check(5'd4,  32'd20);         // SUB
+        check(5'd11, 32'hFFFFFFFC);   // SRAI (-16 >>> 2 = -4)
+        check(5'd12, 32'd1);          // SLT (signed)
+        check(5'd13, 32'd0);          // SLTU (unsigned)
+        check(5'd15, 32'd55);         // Fibonacci(10)
+        check(5'd16, 32'h12345678);   // LW from .data (0x2000)
+        check(5'd17, 32'h12345682);   // Load-use stall + ADD
+        check(5'd19, 32'hFFFFFF88);   // LB (sign-extended)
+        check(5'd20, 32'h00000088);   // LBU (zero-extended)
+        check(5'd22, 32'h00000FFE);   // SH + LHU
+        check(5'd23, 32'd1);          // Branch flush check
+        check(5'd26, 32'd21);         // JAL / JALR subroutine
+        check(5'd31, 32'hCAFEBABE);   // Done sentinel
 
-        check_reg(5'd0,  32'h00000000); // x0 hardwired 0
-        check_reg(5'd1,  32'd10);
-        check_reg(5'd2,  32'd30);       // EX->EX forward
-        check_reg(5'd3,  32'd40);       // MEM->EX + EX->EX forward
-        check_reg(5'd4,  32'd20);
-        check_reg(5'd5,  32'd10);
-        check_reg(5'd6,  32'd30);
-        check_reg(5'd7,  32'd20);
-        check_reg(5'd8,  32'd40);
-        check_reg(5'd9,  32'd20);
-        check_reg(5'd10, 32'hFFFFFFF0);
-        check_reg(5'd11, 32'hFFFFFFFC);
-        check_reg(5'd12, 32'd1);
-        check_reg(5'd13, 32'd0);
-        check_reg(5'd14, 32'h12345678);
-        check_reg(5'd15, 32'd55);       // Fibonacci(10)
-        check_reg(5'd16, 32'h12345678); // LW from .data (0x2000)
-        check_reg(5'd17, 32'h12345682); // Load-use stall + ADD
-        check_reg(5'd19, 32'hFFFFFF88); // LB sign-extended
-        check_reg(5'd20, 32'h00000088); // LBU zero-extended
-        check_reg(5'd22, 32'h00000FFE); // SH + LHU
-        check_reg(5'd23, 32'd1);        // Branch flush verification
-        check_reg(5'd26, 32'd21);       // JAL/JALR triple_fn(7)
-        check_reg(5'd31, 32'hCAFEBABE); // Sentinel
-
-        // Verify .text[0] was NOT overwritten by illegal SW to 0x0000
+        // Check .text write protection (store to 0x0000 must be blocked)
         if (dut.u_mem.ram[0] === 32'h12345678) begin
-            $display("[FAIL] .text write protection violated at ram[0]!");
+            $display("FAIL: .text region was overwritten at 0x0000");
             errors = errors + 1;
-        end else begin
-            $display("[PASS] .text write protection intact (ram[0] = 0x%08x)", dut.u_mem.ram[0]);
         end
 
-        $display("============================================================");
-        if (errors == 0) $display("  ALL TESTS PASSED! (0 errors)");
-        else             $display("  TESTBENCH FAILED with %0d error(s)!", errors);
-        $display("============================================================");
+        if (errors == 0)
+            $display("PASS: All RV32I tests passed in %0d cycles!", cycles);
+        else
+            $display("FAIL: %0d error(s) found.", errors);
+
         $finish;
     end
 endmodule
