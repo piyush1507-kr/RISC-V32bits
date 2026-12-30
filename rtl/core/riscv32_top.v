@@ -7,8 +7,7 @@
 //   - EX/MEM & MEM/WB forwarding + WB->ID register bypass + 1-cycle load-use stall
 //   - Dedicated LSU (byte-lane alignment & 4-bit write strobes)
 //   - 16 KiB Unified Dual-Port RAM with hardware .text write protection (< 0x2000)
-//   - MMIO UART TX peripheral at 0x1000_0000
-//   - Narrowed debug I/O footprint (< 50 pins, Basys 3 xc7a35tcpg236-1 friendly)
+//   - Narrowed debug I/O footprint (40 pins, Basys 3 xc7a35tcpg236-1 friendly)
 // ============================================================================
 
 `include "rv32i_defs.vh"
@@ -21,11 +20,7 @@ module riscv32_top #(
     input  wire        clk,
     input  wire        rst_n,
 
-    // MMIO UART TX observability
-    output wire        uart_tx_valid,
-    output wire [7:0]  uart_tx_byte,
-
-    // Basys-3 friendly narrowed debug outputs (total top I/O = 49 pins)
+    // Basys-3 friendly narrowed debug outputs (total top I/O = 40 pins)
     output wire [15:0] pc_low_out,
     output wire        wb_we_out,
     output wire [4:0]  wb_rd_out,
@@ -360,7 +355,7 @@ module riscv32_top #(
     end
 
     // ========================================================================
-    // STAGE 4: MEMORY ACCESS (MEM) — LSU + Unified Dual-Port RAM + MMIO UART
+    // STAGE 4: MEMORY ACCESS (MEM) — LSU + Unified Dual-Port RAM
     // ========================================================================
     assign mem_fwd_data = (mem_jump | mem_jalr) ? mem_pc_plus4 : mem_alu_result;
 
@@ -385,11 +380,6 @@ module riscv32_top #(
         .d_wstrb   (lsu_d_wstrb)
     );
 
-    // MMIO Address Decode (UART TX at 0x1000_0000)
-    wire is_uart_mmio = (lsu_d_addr == `UART_MMIO_ADDR);
-    wire uart_we      = lsu_d_we && is_uart_mmio;
-    wire ram_we       = lsu_d_we && !is_uart_mmio;
-
     unified_mem #(
         .MEM_BYTES (MEM_BYTES),
         .TEXT_END  (TEXT_END),
@@ -398,17 +388,11 @@ module riscv32_top #(
         .clk      (clk),
         .if_addr  (if_pc),
         .if_rdata (if_inst),
-        .d_we     (ram_we),
+        .d_we     (lsu_d_we),
         .d_addr   (lsu_d_addr),
         .d_wdata  (lsu_d_wdata),
         .d_wstrb  (lsu_d_wstrb),
         .d_rdata  (mem_raw_rdata)
-    );
-
-    uart_sim u_uart (
-        .clk  (clk),
-        .we   (uart_we),
-        .data (mem_store_data[7:0])
     );
 
     // ========================================================================
@@ -451,8 +435,6 @@ module riscv32_top #(
                                            wb_alu_result;
 
     // Top-level outputs (compact Basys-3 friendly pinout)
-    assign uart_tx_valid   = uart_we;
-    assign uart_tx_byte    = mem_store_data[7:0];
     assign pc_low_out      = if_pc[15:0];
     assign wb_we_out       = wb_reg_write;
     assign wb_rd_out       = wb_rd;

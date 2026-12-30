@@ -31,15 +31,20 @@ module unified_mem #(
 
     reg [31:0] ram [0:DEPTH-1];
     integer i;
+`ifndef SYNTHESIS
     reg [1023:0] hex_override;
+`endif
 
     initial begin
         for (i = 0; i < DEPTH; i = i + 1) begin
             ram[i] = (i < (TEXT_END / 4)) ? `INST_NOP : 32'd0;
         end
+`ifndef SYNTHESIS
         if ($value$plusargs("HEX=%s", hex_override)) begin
             $readmemh(hex_override, ram, 0, (TEXT_END / 4) - 1);
-        end else if (HEX_FILE != "") begin
+        end else
+`endif
+        if (HEX_FILE != "") begin
             $readmemh(HEX_FILE, ram, 0, (TEXT_END / 4) - 1);
         end
     end

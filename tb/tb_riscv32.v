@@ -1,6 +1,6 @@
 // ============================================================================
 // File: tb/tb_riscv32.v
-// Description: Self-Checking SoC Testbench for 32-bit Pipelined RV32I CPU
+// Description: Self-Checking Core Testbench for 32-bit Pipelined RV32I CPU
 //              Runs programs/test_all.hex by default (or +HEX=<file>)
 // ============================================================================
 
@@ -9,8 +9,6 @@
 module tb_riscv32;
     reg         clk;
     reg         rst_n;
-    wire        uart_tx_valid;
-    wire [7:0]  uart_tx_byte;
     wire [15:0] pc_low_out;
     wire        wb_we_out;
     wire [4:0]  wb_rd_out;
@@ -24,8 +22,6 @@ module tb_riscv32;
     ) dut (
         .clk             (clk),
         .rst_n           (rst_n),
-        .uart_tx_valid   (uart_tx_valid),
-        .uart_tx_byte    (uart_tx_byte),
         .pc_low_out      (pc_low_out),
         .wb_we_out       (wb_we_out),
         .wb_rd_out       (wb_rd_out),

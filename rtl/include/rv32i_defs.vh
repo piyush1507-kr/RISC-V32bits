@@ -6,11 +6,10 @@
 `ifndef RV32I_DEFS_VH
 `define RV32I_DEFS_VH
 
-// Memory Map Constants (16 KiB Unified RAM + MMIO UART)
+// Memory Map Constants (16 KiB Unified Dual-Port RAM)
 `define TEXT_END_ADDR   32'h0000_2000   // 0x0000 - 0x1FFF: .text (8 KiB, write-protected)
 `define DATA_BASE_ADDR  32'h0000_2000   // 0x2000 - 0x3FFF: .data / stack (8 KiB, RW)
 `define MEM_TOTAL_BYTES 16384           // 16 KiB Unified Dual-Port RAM
-`define UART_MMIO_ADDR  32'h1000_0000   // Simulation / MMIO UART TX Byte Register
 
 // RV32I Base Opcodes (inst[6:0])
 `define OPCODE_LUI      7'b0110111

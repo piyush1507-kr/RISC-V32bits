@@ -13,10 +13,9 @@ CORE_RTL = \
 	rtl/core/hazard_unit.v \
 	rtl/core/lsu.v \
 	rtl/mem/unified_mem.v \
-	rtl/periph/uart_sim.v \
 	rtl/core/riscv32_top.v
 
-.PHONY: all asm-all sim-all sim-alu sim-regfile sim-top sim-print sim-sort xsim vivado-synth clean
+.PHONY: all asm-all sim-all sim-alu sim-regfile sim-top sim-sort xsim vivado-synth clean
 
 all: asm-all sim-all
 
@@ -25,7 +24,6 @@ asm-all:
 	python scripts/rv32i_asm.py programs/sum.s         -o programs/sum.hex         --sim
 	python scripts/rv32i_asm.py programs/fibonacci.s   -o programs/fibonacci.hex   --sim
 	python scripts/rv32i_asm.py programs/bubble_sort.s -o programs/bubble_sort.hex --sim
-	python scripts/rv32i_asm.py programs/print.s       -o programs/print.hex       --sim
 
 sim-alu:
 	iverilog -g2005 -I $(INC_DIR) -o sim_alu.vvp rtl/core/alu.v tb/tb_alu.v
@@ -39,15 +37,11 @@ sim-top: asm-all
 	iverilog -g2005 -I $(INC_DIR) -o sim_top.vvp $(CORE_RTL) tb/tb_riscv32.v
 	vvp sim_top.vvp
 
-sim-print: asm-all
-	iverilog -g2005 -I $(INC_DIR) -o sim_print.vvp $(CORE_RTL) tb/tb_print.v
-	vvp sim_print.vvp
-
 sim-sort: asm-all
 	iverilog -g2005 -I $(INC_DIR) -o sim_sort.vvp $(CORE_RTL) tb/tb_bubble_sort.v
 	vvp sim_sort.vvp
 
-sim-all: sim-alu sim-regfile sim-top sim-print sim-sort
+sim-all: sim-alu sim-regfile sim-top sim-sort
 
 xsim: asm-all
 	xvlog -i $(INC_DIR) $(CORE_RTL) tb/tb_riscv32.v

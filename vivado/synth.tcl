@@ -18,7 +18,6 @@ set rtl_srcs [list \
     "rtl/core/hazard_unit.v" \
     "rtl/core/lsu.v" \
     "rtl/mem/unified_mem.v" \
-    "rtl/periph/uart_sim.v" \
     "rtl/core/riscv32_top.v" \
 ]
 

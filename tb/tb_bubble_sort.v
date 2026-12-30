@@ -7,8 +7,6 @@
 
 module tb_bubble_sort;
     reg         clk, rst_n;
-    wire        uart_tx_valid;
-    wire [7:0]  uart_tx_byte;
     wire [15:0] pc_low_out;
     wire        wb_we_out;
     wire [4:0]  wb_rd_out;
@@ -22,8 +20,6 @@ module tb_bubble_sort;
     ) dut (
         .clk             (clk),
         .rst_n           (rst_n),
-        .uart_tx_valid   (uart_tx_valid),
-        .uart_tx_byte    (uart_tx_byte),
         .pc_low_out      (pc_low_out),
         .wb_we_out       (wb_we_out),
         .wb_rd_out       (wb_rd_out),

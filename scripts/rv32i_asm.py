@@ -3,8 +3,7 @@
 RV32I Assembler & Golden Reference Simulator
 - Assembles RV32I base integer assembly (.s) into 32-bit hex (.hex)
   for unified_mem.v ($readmemh).
-- Simulates unified 16 KiB RAM (with .text write-protection < 0x2000)
-  and MMIO UART (0x1000_0000).
+- Simulates unified 16 KiB RAM (with .text write-protection < 0x2000).
 """
 
 import argparse
@@ -23,7 +22,6 @@ for i in range(32):
 
 TEXT_END = 0x2000
 MEM_BYTES = 16384
-UART_ADDR = 0x10000000
 
 
 def parse_reg(tok: str) -> int:
@@ -255,14 +253,13 @@ def assemble(src_text: str):
 
 
 def simulate(words, max_steps=5000):
-    """Golden RV32I + Unified Memory + MMIO UART reference simulator."""
+    """Golden RV32I + Unified Memory reference simulator."""
     ram = bytearray(MEM_BYTES)
     for pc, w, _ in words:
         for k in range(4):
             ram[pc + k] = (w >> (8 * k)) & 0xFF
 
     regs = [0] * 32
-    uart_out = []
     pc = 0
 
     for _ in range(max_steps):
@@ -318,9 +315,7 @@ def simulate(words, max_steps=5000):
         elif op == 0b0100011:  # STORE
             imm = sext(((w >> 25) << 5) | ((w >> 7) & 0x1F), 12)
             addr = (v1 + imm) & 0xFFFFFFFF
-            if addr == UART_ADDR:
-                uart_out.append(chr(v2 & 0xFF))
-            elif TEXT_END <= addr < MEM_BYTES:
+            if TEXT_END <= addr < MEM_BYTES:
                 if f3 == 0:
                     ram[addr] = v2 & 0xFF
                 elif f3 == 1:
@@ -358,7 +353,7 @@ def simulate(words, max_steps=5000):
         regs[0] = 0
         pc = next_pc
 
-    return regs, ram, "".join(uart_out)
+    return regs, ram
 
 
 def main():
@@ -377,9 +372,7 @@ def main():
 
     print(f"Assembled {len(words)} instructions -> {args.output}")
     if args.sim:
-        regs, ram, uart_str = simulate(words)
-        if uart_str:
-            print(f"UART Output: {uart_str!r}")
+        regs, ram = simulate(words)
         print("Non-zero Golden Registers:")
         for i in range(32):
             if regs[i] != 0:
